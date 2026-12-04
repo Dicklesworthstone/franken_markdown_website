@@ -39,3 +39,7 @@
 /assets/wasm/0.9.0/pkg/franken_markdown_bg.wasm
   Content-Type: application/wasm
   Cache-Control: public, max-age=0, must-revalidate
+
+/assets/wasm/0.10.0/pkg/franken_markdown_bg.wasm
+  Content-Type: application/wasm
+  Cache-Control: public, max-age=0, must-revalidate
