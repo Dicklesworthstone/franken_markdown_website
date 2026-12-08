@@ -1,7 +1,7 @@
 /* Site chrome: header state, scroll reveals, glitch text, the monster eye,
    hero terminal typing, count-up stats, copy buttons. */
 
-import { animateCount } from "./viz.js?v=8";
+import { animateCount } from "./viz.js?v=9";
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 

@@ -3,6 +3,8 @@
    implementations (greedy vs. total-fit line breaking, glyph accounting), not
    canned animations. */
 
+import { createLineBreaker } from "./line-breaking.js?v=1";
+
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function whenVisible(el, init, margin = "240px") {
@@ -161,83 +163,20 @@ function initKnuth() {
   ctx.font = FONT;
 
   const words = KP_TEXT.split(/\s+/);
-  let wordWidths = [];
-  let spaceWidth = 0;
-  let stretch = 0;
-  let shrink = 0;
+  let breaker;
   function measure() {
     ctx.font = FONT;
-    wordWidths = words.map((w) => ctx.measureText(w).width);
-    spaceWidth = ctx.measureText(" ").width;
-    stretch = spaceWidth / 2;
-    shrink = spaceWidth / 3;
+    ctx.fontKerning = "normal";
+    const widths = words.map((w) => ctx.measureText(w).width);
+    const space = ctx.measureText(" ").width;
+    // Punctuation can kern against the following space. Include those
+    // boundary adjustments while retaining constant-time line measurement.
+    const kerning = words.slice(1).map((word, i) =>
+      ctx.measureText(`${words[i]} ${word}`).width - widths[i] - widths[i + 1] - space,
+    );
+    breaker = createLineBreaker(widths, space, kerning);
   }
   measure();
-
-  function lineMetrics(i, j, target) {
-    // words[i..j) on one line
-    let natural = 0;
-    for (let k = i; k < j; k++) natural += wordWidths[k];
-    const spaces = j - i - 1;
-    natural += spaces * spaceWidth;
-    const diff = target - natural;
-    let ratio;
-    if (diff >= 0) ratio = spaces > 0 ? diff / (spaces * stretch) : diff > 2 ? Infinity : 0;
-    else ratio = spaces > 0 ? diff / (spaces * shrink) : -Infinity;
-    const badness =
-      ratio < -1 || !Number.isFinite(ratio)
-        ? Infinity
-        : Math.min(10000, 100 * Math.abs(ratio) ** 3);
-    return { natural, spaces, ratio, badness };
-  }
-
-  function greedyBreaks(target) {
-    const breaks = [0];
-    let lineStart = 0;
-    let width = 0;
-    for (let k = 0; k < words.length; k++) {
-      const add = (k === lineStart ? 0 : spaceWidth) + wordWidths[k];
-      if (k > lineStart && width + add > target) {
-        breaks.push(k);
-        lineStart = k;
-        width = wordWidths[k];
-      } else {
-        width += add;
-      }
-    }
-    breaks.push(words.length);
-    return breaks;
-  }
-
-  function optimalBreaks(target) {
-    // Total-fit dynamic program: minimize sum of (1 + badness)^2 over lines.
-    const n = words.length;
-    const INF = Number.POSITIVE_INFINITY;
-    const cost = new Array(n + 1).fill(INF);
-    const prev = new Array(n + 1).fill(-1);
-    cost[0] = 0;
-    for (let j = 1; j <= n; j++) {
-      for (let i = j - 1; i >= 0; i--) {
-        const m = lineMetrics(i, j, target);
-        if (m.natural > target * 1.6 && m.badness === Infinity && i < j - 1) break;
-        const isLast = j === n;
-        const b = isLast ? (m.ratio < -1 ? Infinity : 0) : m.badness;
-        if (b === Infinity) continue;
-        const demerits = (1 + b / 100) ** 2;
-        if (cost[i] + demerits < cost[j]) {
-          cost[j] = cost[i] + demerits;
-          prev[j] = i;
-        }
-      }
-    }
-    if (prev[n] === -1) return greedyBreaks(target); // degenerate width
-    const breaks = [];
-    for (let k = n; k >= 0; k = prev[k]) {
-      breaks.unshift(k);
-      if (k === 0) break;
-    }
-    return breaks;
-  }
 
   function badnessColor(badness, isLast) {
     if (isLast) return "transparent";
@@ -258,21 +197,28 @@ function initKnuth() {
       const i = breaks[b];
       const j = breaks[b + 1];
       const isLast = b === breaks.length - 2;
-      const m = lineMetrics(i, j, target);
+      const m = breaker.lineMetrics(i, j, target);
       const line = document.createElement("div");
       line.className = "kp-line";
       line.style.font = FONT;
+      // Match the canvas metrics instead of inheriting the site's tracking
+      // and alternate glyph features, which change the rendered advances.
+      line.style.letterSpacing = "normal";
+      line.style.fontFeatureSettings = "normal";
+      line.style.fontKerning = "normal";
+      // The measure is the text width; padding must sit outside it even
+      // under Tailwind's global border-box reset.
+      line.style.boxSizing = "content-box";
       line.style.width = `${target}px`;
       line.style.padding = "1px 8px";
       line.style.background = badnessColor(m.badness, isLast);
       const extra = isLast || m.spaces === 0 ? 0 : (target - m.natural) / m.spaces;
       line.style.wordSpacing = `${extra.toFixed(3)}px`;
       line.textContent = words.slice(i, j).join(" ");
-      const b100 = isLast ? 0 : Number.isFinite(m.badness) ? m.badness : 10000;
       line.title = isLast
         ? "last line — set solid, no justification"
-        : `adjustment ratio r = ${m.ratio.toFixed(2)} · badness ${Math.round(b100)}`;
-      total += (1 + b100 / 100) ** 2;
+        : `adjustment ratio r = ${m.ratio.toFixed(2)} · badness ${Math.round(m.badness)}`;
+      total += breaker.lineDemerits(m, isLast, target);
       if (!isLast) worst = Math.max(worst, Math.abs(m.ratio));
       host.appendChild(line);
     }
@@ -283,15 +229,26 @@ function initKnuth() {
   function update() {
     const target = Number(slider.value);
     widthLabel.textContent = `${target}px measure`;
-    const g = renderPanel("greedy", greedyBreaks(target), target);
-    const o = renderPanel("optimal", optimalBreaks(target), target);
+    const greedy = breaker.greedyBreaks(target);
+    const optimal = breaker.optimalBreaks(target);
+    const g = renderPanel("greedy", greedy, target);
+    const o = renderPanel("optimal", optimal, target);
     const verdict = document.getElementById("kp-verdict");
     if (verdict) {
-      const pct = g > 0 ? Math.max(0, Math.min(99.9, (1 - o / g) * 100)) : 0;
-      verdict.textContent =
-        pct > 0.5
-          ? `Total-fit cut demerits by ${pct.toFixed(pct > 99 ? 1 : 0)}% at this measure.`
-          : "At this measure both strategies agree — drag the slider.";
+      if (Number.isFinite(g) && Number.isFinite(o)) {
+        const pct = g > 0 ? Math.max(0, (1 - o / g) * 100) : 0;
+        const same = greedy.length === optimal.length && greedy.every((v, i) => v === optimal[i]);
+        verdict.textContent =
+          pct > 0.5
+            ? `Total-fit cut demerits by ${pct.toFixed(pct > 99 ? 1 : 0)}% at this measure.`
+            : same
+              ? "At this measure both strategies agree — drag the slider."
+              : "Both layouts have similar demerits at this measure.";
+      } else {
+        verdict.textContent = Number.isFinite(o)
+          ? "Total-fit found a layout within the spacing limits."
+          : "No fully fitting layout at this measure.";
+      }
     }
   }
 

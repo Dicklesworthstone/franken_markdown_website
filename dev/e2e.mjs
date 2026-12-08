@@ -289,6 +289,40 @@ check("knuth-plass viz renders lines", kpLines > 3, `${kpLines} lines`);
 await page.locator("#kp-slider").fill("320");
 const kpLinesNarrow = await page.locator("#kp-optimal .kp-line").count();
 check("knuth-plass slider reflows", kpLinesNarrow > kpLines, `${kpLines} -> ${kpLinesNarrow}`);
+// Issue #31: at the narrowest measure the capped objective sacrificed a
+// three-word line with 76px of added spacing. Exercise the real loaded font
+// and DOM, including the measured text area and the unadjusted last line.
+await page.evaluate(() => document.fonts.ready);
+await page.locator("#kp-slider").fill("280");
+const kpNarrow = await page.locator("#kp-optimal .kp-line").evaluateAll((lines) =>
+  lines.map((line) => {
+    const style = getComputedStyle(line);
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    const contentWidth = line.getBoundingClientRect().width
+      - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return {
+      text: line.textContent,
+      extra: parseFloat(style.wordSpacing),
+      contentWidth,
+      textWidth: range.getBoundingClientRect().width,
+    };
+  }),
+);
+check(
+  "narrow knuth-plass redistributes words without enormous gaps",
+  !kpNarrow.some((line) => line.text === "were all beautiful;")
+    && Math.max(...kpNarrow.map((line) => line.extra)) < 10,
+);
+check(
+  "knuth-plass measured and painted line widths agree",
+  kpNarrow.slice(0, -1).every((line) =>
+    Math.abs(line.contentWidth - 280) < 0.1 && Math.abs(line.textWidth - 280) < 0.1),
+);
+check(
+  "knuth-plass final line fits without compression",
+  kpNarrow.at(-1).extra === 0 && kpNarrow.at(-1).textWidth <= 280,
+);
 await page.screenshot({ path: "dev/screenshots/04-knuth.png" });
 
 await page.locator("#viz-subset").scrollIntoViewIfNeeded();
